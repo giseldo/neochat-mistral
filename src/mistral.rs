@@ -87,6 +87,12 @@ pub fn supports_reasoning(model: &str) -> bool {
     reasoning_effort(model, true).is_some()
 }
 
+/// Os modelos Mistral 5 controlam a temperatura pelo `reasoning_effort` e devolvem 400
+/// para qualquer valor diferente de 1.0; neles o parâmetro é omitido.
+pub fn supports_temperature(model: &str) -> bool {
+    !model.trim().to_ascii_lowercase().starts_with("mistral-5-")
+}
+
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
@@ -244,8 +250,11 @@ impl MistralClient {
         self
     }
 
+    /// Define os parâmetros de geração; a temperatura é ignorada em modelos sem suporte.
     pub fn with_params(mut self, temperature: Option<f32>, max_tokens: Option<u32>) -> Self {
-        self.temperature = temperature.map(|t| t.clamp(0.0, 1.5));
+        self.temperature = temperature
+            .filter(|_| supports_temperature(&self.model))
+            .map(|t| t.clamp(0.0, 1.5));
         self.max_tokens = max_tokens.filter(|&m| m > 0);
         self
     }
@@ -503,6 +512,24 @@ mod tests {
         assert_eq!(preview["messages"][0]["content"], "sys");
         let image = preview["messages"][1]["content"][1]["image_url"].as_str().unwrap();
         assert!(image.starts_with("[imagem:"));
+    }
+
+    #[test]
+    fn temperature_is_omitted_for_mistral_5() {
+        let messages = vec![Message::new("user", "oi")];
+        let preview = |model: &str| {
+            MistralClient::new("k".into(), model.into())
+                .with_params(Some(0.5), Some(100))
+                .request_preview(&messages)
+        };
+        for model in ["mistral-5-flash", "mistral-5-0-flash", "mistral-5-nano", "mistral-5-0-nano"] {
+            let body = preview(model);
+            assert!(body.get("temperature").is_none(), "{model}");
+            assert_eq!(body["max_tokens"], 100, "{model}");
+        }
+        for model in ["mistral-small-latest", "mistral-large-latest", "mistral-medium-3-5"] {
+            assert_eq!(preview(model)["temperature"], 0.5, "{model}");
+        }
     }
 
     #[test]
